@@ -1,0 +1,8 @@
+streamlit
+pandas
+matplotlib
+wordcloud
+reportlab
+transformers
+torch
+google-api-python-client
