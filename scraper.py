@@ -1,40 +1,25 @@
-from googleapiclient.discovery import build
+from youtube_comment_downloader import YoutubeCommentDownloader
 import pandas as pd
 
-API_KEY = "AIzaSyC18cFF8ghfmxXf5S_fVKoSslpjPi8lYrA"
-VIDEO_ID = "NX5AZH9H0U0"   
+def scrape_comments(video_url, limit=500):
 
-print("Script mulai jalan...")
+    downloader = YoutubeCommentDownloader()
+    comments = downloader.get_comments_from_url(video_url)
 
-youtube = build("youtube", "v3", developerKey=API_KEY)
+    data = []
 
-def get_comments(video_id):
-    comments = []
+    for i,comment in enumerate(comments):
 
-    request = youtube.commentThreads().list(
-        part="snippet",
-        videoId=video_id,
-        maxResults=100,
-        textFormat="plainText"
-    )
+        data.append({
+            "author": comment["author"],
+            "comment": comment["text"],
+            "likes": comment["votes"],
+            "time": comment["time"]
+        })
 
-    while request:
-        response = request.execute()
+        if i >= limit:
+            break
 
-        for item in response["items"]:
-            comment = item["snippet"]["topLevelComment"]["snippet"]["textDisplay"]
-            comments.append(comment)
+    df = pd.DataFrame(data)
 
-        request = youtube.commentThreads().list_next(request, response)
-        
-
-    return comments
-
-
-if __name__ == "__main__":
-    comments = get_comments(VIDEO_ID)
-
-    df = pd.DataFrame(comments, columns=["comment"])
-    df.to_csv("comments.csv", index=False)
-
-    print(f"✅ Berhasil ambil {len(comments)} komentar")
+    return df

@@ -1,8 +1,11 @@
 streamlit
 pandas
+numpy
+scikit-learn
 matplotlib
+seaborn
 wordcloud
-reportlab
-transformers
-torch
-google-api-python-client
+nltk
+gensim
+youtube-comment-downloader
+plotly

@@ -1,205 +1,330 @@
 import streamlit as st
 import pandas as pd
+import re
+import plotly.express as px
+from collections import Counter
+
+from wordcloud import WordCloud
 import matplotlib.pyplot as plt
-from wordcloud import WordCloud, STOPWORDS
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.units import inch
-import tempfile
-import os
 
-# ===============================
-# LOGIN SYSTEM SEDERHANA
-# ===============================
-def login():
-    st.subheader("Login Admin")
+from transformers import pipeline
+from youtube_comment_downloader import YoutubeCommentDownloader
+import yt_dlp
 
-    username = st.text_input("Username")
-    password = st.text_input("Password", type="password")
 
-    if st.button("Login"):
-        if username == "admin" and password == "12345":
-            st.session_state["logged_in"] = True
-        else:
-            st.error("Username atau password salah")
+# PAGE CONFIG
+st.set_page_config(
+    page_title="YouTube Sentiment Analyzer",
+    page_icon="📊",
+    layout="wide"
+)
 
-if "logged_in" not in st.session_state:
-    st.session_state["logged_in"] = False
+st.title("📊 YouTube Comment")
+st.markdown("Analisis Sentimen")
 
-if not st.session_state["logged_in"]:
-    login()
-    st.stop()
 
-st.set_page_config(layout="wide")
-st.title("Dashboard Analisis Sentimen YouTube")
+# MODELS
+@st.cache_resource
+def load_models():
 
-# ===============================
-# UPLOAD FILE
-# ===============================
-uploaded_file = st.file_uploader("Upload file CSV hasil sentimen", type=["csv"])
-
-if uploaded_file is not None:
-    df = pd.read_csv(uploaded_file)
-else:
-    df = pd.read_csv("comments_with_sentiment.csv")
-
-# ===============================
-# CEK & KONVERSI TANGGAL
-# ===============================
-if "publishedAt" in df.columns:
-    df["publishedAt"] = pd.to_datetime(df["publishedAt"], errors="coerce")
-    min_date = df["publishedAt"].min()
-    max_date = df["publishedAt"].max()
-
-    start_date, end_date = st.date_input(
-        "Filter Tanggal",
-        [min_date, max_date]
+    sentiment_model = pipeline(
+        "sentiment-analysis",
+        model="indobenchmark/indobert-base-p1"
     )
 
-    df = df[
-        (df["publishedAt"] >= pd.to_datetime(start_date)) &
-        (df["publishedAt"] <= pd.to_datetime(end_date))
-    ]
+    emotion_model = pipeline(
+        "text-classification",
+        model="j-hartmann/emotion-english-distilroberta-base"
+    )
 
-# ===============================
-# STATISTIK
-# ===============================
-total_komentar = len(df)
-jumlah_positif = len(df[df["sentiment"] == "positive"])
-persen_positif = (jumlah_positif / total_komentar) * 100 if total_komentar > 0 else 0
+    return sentiment_model, emotion_model
 
-col_stat1, col_stat2, col_stat3 = st.columns(3)
-col_stat1.metric("Total Komentar", total_komentar)
-col_stat2.metric("Jumlah Positif", jumlah_positif)
-col_stat3.metric("% Positif", f"{persen_positif:.1f}%")
+sentiment_model, emotion_model = load_models()
 
-st.divider()
+# SCRAPE COMMENTS
+def scrape_comments(video_url, max_comments):
 
-# ===============================
-# TREN SENTIMEN PER WAKTU
-# ===============================
-if "publishedAt" in df.columns:
-    st.subheader("Tren Sentimen Per Waktu")
+    downloader = YoutubeCommentDownloader()
 
-    df["date"] = df["publishedAt"].dt.date
-    trend_data = df.groupby(["date", "sentiment"]).size().unstack().fillna(0)
+    comments = []
 
-    fig_trend, ax_trend = plt.subplots()
-    trend_data.plot(ax=ax_trend)
+    for comment in downloader.get_comments_from_url(video_url):
 
-    ax_trend.set_title("Tren Sentimen Harian")
-    ax_trend.set_xlabel("Tanggal")
-    ax_trend.set_ylabel("Jumlah")
+        comments.append(comment["text"])
 
-    st.pyplot(fig_trend)
+        if len(comments) >= max_comments:
+            break
+
+    df = pd.DataFrame(comments, columns=["comment"])
+
+    return df
+
+
+# CLEAN TEXT
+def clean_text(text):
+
+    text = text.lower()
+    text = re.sub(r"http\S+", "", text)
+    text = re.sub(r"[^a-zA-Z ]", "", text)
+
+    return text
+
+
+
+# SENTIMENT
+def analyze_sentiment(df):
+
+    sentiments = []
+
+    for text in df["comment"]:
+
+        try:
+            result = sentiment_model(text[:512])[0]["label"]
+
+            # Mapping label model
+            if result == "LABEL_0":
+                label = "Negative"
+            elif result == "LABEL_1":
+                label = "Neutral"
+            else:
+                label = "Positive"
+
+        except:
+            label = "Neutral"
+
+        sentiments.append(label)
+
+    df["sentiment"] = sentiments
+
+    return df
+
+
+
+# EMOTION
+def detect_emotion(df):
+
+    emotions = []
+
+    for text in df["comment"]:
+
+        try:
+            result = emotion_model(text[:512])[0]["label"]
+        except:
+            result = "neutral"
+
+        emotions.append(result)
+
+    df["emotion"] = emotions
+
+    return df
+
+
+
+# TRENDING VIDEO 
+def get_trending_videos():
+
+    url = "https://www.youtube.com/feed/trending"
+
+    ydl_opts = {
+        "quiet": True,
+        "extract_flat": True,
+        "skip_download": True
+    }
+
+    try:
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+
+            info = ydl.extract_info(url, download=False)
+
+        videos = []
+
+        for entry in info.get("entries", [])[:10]:
+
+            videos.append({
+                "title": entry.get("title"),
+                "url": f"https://youtube.com/watch?v={entry.get('id')}"
+            })
+
+        return pd.DataFrame(videos)
+
+    except:
+
+        
+        data = {
+            "title": [
+                "Trending Video 1",
+                "Trending Video 2",
+                "Trending Video 3"
+            ],
+            "url": [
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "https://www.youtube.com/watch?v=3JZ_D3ELwOQ",
+                "https://www.youtube.com/watch?v=kJQP7kiw5Fk"
+            ]
+        }
+
+        return pd.DataFrame(data)
+
+
+# SIDEBAR
+st.sidebar.header(" Settings")
+
+video1 = st.sidebar.text_input("Video URL 1")
+video2 = st.sidebar.text_input("Video URL 2")
+
+max_comments = st.sidebar.slider(
+    "Jumlah Komentar",
+    50,
+    500,
+    200
+)
+
+run_button = st.sidebar.button("Analisis")
+
+
+# TRENDING VIDEOS
+st.sidebar.header("🔥 Trending Indonesia")
+
+if st.sidebar.button("Load Trending"):
+
+    try:
+        trending = get_trending_videos()
+    except:
+        trending = pd.DataFrame()
+
+    st.sidebar.dataframe(trending)
+
+
+# MAIN ANALYSIS
+if run_button:
+
+    with st.spinner("Scraping komentar..."):
+
+        df1 = scrape_comments(video1, max_comments)
+        df2 = scrape_comments(video2, max_comments)
+
+    df1["comment"] = df1["comment"].apply(clean_text)
+    df2["comment"] = df2["comment"].apply(clean_text)
+
+    df1 = analyze_sentiment(df1)
+    df2 = analyze_sentiment(df2)
+
+    df1 = detect_emotion(df1)
+    df2 = detect_emotion(df2)
+
     
-# ===============================
-# FILTER SENTIMEN
-# ===============================
-sentiment_option = st.selectbox(
-    "Pilih Sentimen untuk WordCloud",
-    df["sentiment"].unique()
-)
+    # METRICS
+    st.header(" Dashboard Metrics")
 
-filtered_df = df[df["sentiment"] == sentiment_option]
+    col1,col2,col3 = st.columns(3)
 
-# ===============================
-# STOPWORDS INDONESIA
-# ===============================
-stopwords_indonesia = {
-    "yang","dan","di","ke","dari","ini","itu","untuk",
-    "dengan","pada","juga","karena","ada","jadi",
-    "saya","aku","kamu","nya","aja","ga","gak"
-}
+    col1.metric("Total Komentar Video 1", len(df1))
+    col2.metric("Total Komentar Video 2", len(df2))
 
-all_stopwords = STOPWORDS.union(stopwords_indonesia)
+    col3.metric(
+        "Positive Video 1",
+        df1[df1.sentiment=="LABEL_1"].shape[0]
+    )
 
-# ===============================
-# WARNA OTOMATIS
-# ===============================
-color_map = {
-    "positive": "green",
-    "negative": "red",
-    "neutral": "gray"
-}
+    
+    # SENTIMENT PIE
+    st.header("Perbandingan Sentimen")
 
-sentiment_counts = df["sentiment"].value_counts()
-colors = [color_map.get(sent, "blue") for sent in sentiment_counts.index]
+    pie1 = px.pie(
+        df1,
+        names="sentiment",
+        title="Video 1 Sentiment"
+    )
 
-col1, col2 = st.columns(2)
+    pie2 = px.pie(
+        df2,
+        names="sentiment",
+        title="Video 2 Sentiment"
+    )
 
-# ===============================
-# GRAFIK
-# ===============================
-with col1:
-    fig, ax = plt.subplots()
-    ax.bar(sentiment_counts.index, sentiment_counts.values, color=colors)
-    ax.set_title("Distribusi Sentimen")
-    st.pyplot(fig)
+    col1,col2 = st.columns(2)
 
-    # Simpan sementara grafik untuk PDF
-    temp_chart = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
-    fig.savefig(temp_chart.name)
+    col1.plotly_chart(pie1, use_container_width=True)
+    col2.plotly_chart(pie2, use_container_width=True)
 
-# ===============================
-# WORDCLOUD
-# ===============================
-with col2:
-    text = " ".join(filtered_df["comment"].astype(str))
+    
+    # WORDCLOUD
+    st.header(" Wordcloud")
 
-    if text.strip() != "":
-        wordcloud = WordCloud(
-            width=600,
-            height=400,
-            stopwords=all_stopwords,
-            background_color="white"
-        ).generate(text)
+    text1 = " ".join(df1["comment"])
+    text2 = " ".join(df2["comment"])
 
-        fig_wc, ax_wc = plt.subplots()
-        ax_wc.imshow(wordcloud)
-        ax_wc.axis("off")
-        st.pyplot(fig_wc)
+    wc1 = WordCloud(width=800,height=400).generate(text1)
+    wc2 = WordCloud(width=800,height=400).generate(text2)
 
-# ===============================
-# DOWNLOAD CSV
-# ===============================
-csv_data = filtered_df.to_csv(index=False).encode("utf-8")
-st.download_button(
-    "Download CSV Hasil Filter",
-    csv_data,
-    "hasil_filter.csv",
-    "text/csv"
-)
+    col1,col2 = st.columns(2)
 
-# ===============================
-# EXPORT PDF
-# ===============================
-if st.button("Export PDF Laporan"):
-    pdf_file = "Laporan_Analisis_Sentimen.pdf"
-    doc = SimpleDocTemplate(pdf_file)
-    elements = []
+    fig1, ax1 = plt.subplots()
+    ax1.imshow(wc1)
+    ax1.axis("off")
+    col1.pyplot(fig1)
 
-    styles = getSampleStyleSheet()
-    elements.append(Paragraph("Laporan Analisis Sentimen YouTube", styles["Title"]))
-    elements.append(Spacer(1, 0.5 * inch))
-    elements.append(Paragraph(f"Total Komentar: {total_komentar}", styles["Normal"]))
-    elements.append(Paragraph(f"Jumlah Positif: {jumlah_positif}", styles["Normal"]))
-    elements.append(Paragraph(f"% Positif: {persen_positif:.1f}%", styles["Normal"]))
-    elements.append(Spacer(1, 0.5 * inch))
-    elements.append(Image(temp_chart.name, width=4*inch, height=3*inch))
+    fig2, ax2 = plt.subplots()
+    ax2.imshow(wc2)
+    ax2.axis("off")
+    col2.pyplot(fig2)
 
-    doc.build(elements)
+    # TOP WORDS
+    st.header("Top Words Video 1 vs Video 2")
 
-    with open(pdf_file, "rb") as f:
-        st.download_button(
-            "Download PDF",
-            f,
-            file_name=pdf_file,
-            mime="application/pdf"
-        )
+    words1 = Counter(text1.split()).most_common(10)
+    words2 = Counter(text2.split()).most_common(10)
 
-# ===============================
-# DATAFRAME
-# ===============================
-st.subheader("Data Komentar")
-st.dataframe(filtered_df)
+    col1,col2 = st.columns(2)
+
+    col1.write("Video 1")
+    col1.table(pd.DataFrame(words1, columns=["Word","Count"]))
+
+    col2.write("Video 2")
+    col2.table(pd.DataFrame(words2, columns=["Word","Count"]))
+
+    
+    # EMOTION
+    st.header("Emotion Detection")
+
+    emo1 = px.pie(df1, names="emotion", title="Emotion Video 1")
+    emo2 = px.pie(df2, names="emotion", title="Emotion Video 2")
+
+    col1,col2 = st.columns(2)
+
+    col1.plotly_chart(emo1, use_container_width=True)
+    col2.plotly_chart(emo2, use_container_width=True)
+
+    
+    # VIRAL COMMENTS
+
+    st.header("Komentar Paling Viral")
+
+    col1,col2 = st.columns(2)
+
+    col1.write(df1["comment"].value_counts().head(5))
+    col2.write(df2["comment"].value_counts().head(5))
+
+    
+    # DOWNLOAD
+    st.header("Download Data")
+
+    csv1 = df1.to_csv(index=False).encode("utf-8")
+    csv2 = df2.to_csv(index=False).encode("utf-8")
+
+    col1,col2 = st.columns(2)
+
+    col1.download_button(
+        "Download Video 1 CSV",
+        csv1,
+        "video1_comments.csv",
+        "text/csv"
+    )
+
+    col2.download_button(
+        "Download Video 2 CSV",
+        csv2,
+        "video2_comments.csv",
+        "text/csv"
+    )
